@@ -1,11 +1,13 @@
-use rusqlite::{params, Connection};
-use uuid::Uuid;
 use crate::models::common::Status;
 use crate::models::task::{Task, TaskCard, TaskTimeInfo};
+use crate::Db;
+use rusqlite::{params, params_from_iter};
+use tauri::Manager;
+use uuid::Uuid;
 
-pub fn get_tasks(db_path: String, parent_id: String) -> Result<Vec<Task>, String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn get_tasks(app: tauri::AppHandle, parent_id: String) -> Result<Vec<Task>, String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("SELECT
@@ -53,9 +55,9 @@ pub fn get_tasks(db_path: String, parent_id: String) -> Result<Vec<Task>, String
     Ok(tasks)
 }
 
-pub fn get_tasks_v2(db_path: String, parent_id: String) -> Result<Vec<TaskCard>, String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn get_tasks_v2(app: tauri::AppHandle, parent_id: String) -> Result<Vec<TaskCard>, String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("SELECT
@@ -97,9 +99,9 @@ pub fn get_tasks_v2(db_path: String, parent_id: String) -> Result<Vec<TaskCard>,
     Ok(tasks)
 }
 
-pub fn delete_task(db_path: String, task_id: String) -> Result<(), String>{
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn delete_task(app: tauri::AppHandle, task_id: String) -> Result<(), String>{
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("DELETE FROM tasks WHERE id = $1;")
@@ -111,24 +113,27 @@ pub fn delete_task(db_path: String, task_id: String) -> Result<(), String>{
     Ok(())
 }
 
-pub fn create_task(db_path: String, parent_id: String, parent_project_id: String, parent_task_id: Option<String> , name: String, estimated_days: Option<u16>, priority: String ) -> Result<(), String>{
-
+pub fn create_task(app: tauri::AppHandle, parent_id: String, parent_project_id: String, parent_task_id: Option<String> , name: String, estimated_days: Option<u16>, priority: String ) -> Result<(), String>{
     let new_uuid = Uuid::new_v4().to_string();
 
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
-    let mut stmt = conn
-        .prepare("INSERT INTO tasks ( id, parentprojectid, parenttaskid, parentid, name, estimatedhours, priority) VALUES ($1, $2, $3, $4, $5, $6, $7);")
-        .map_err(|e| e.to_string())?;
-    stmt.execute(params![ &new_uuid, &parent_project_id, &parent_task_id, &parent_id, &name, &estimated_days.unwrap_or(0), &priority])
-        .map_err(|e| e.to_string())?;
+    {
+        let db = app.state::<Db>();
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO tasks (id, parentprojectid, parenttaskid, parentid, name, estimatedhours, priority)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![&new_uuid, &parent_project_id, &parent_task_id, &parent_id,
+                    &name, estimated_days.unwrap_or(0), &priority],
+        )
+            .map_err(|e| e.to_string())?;
+    } // lock released and borrow of `app` ends here
 
-    run_task_status_sync(db_path, new_uuid).expect("Finished");
+    run_task_status_sync(app, new_uuid).expect("Finished");
 
     Ok(())
 }
 
-pub fn update_task(db_path: String, task_id: String, new_name: Option<String>, new_estimate: Option<u16>, new_priority: Option<String>) -> Result<(), String> {
+pub fn update_task(app: tauri::AppHandle, task_id: String, new_name: Option<String>, new_estimate: Option<u16>, new_priority: Option<String>) -> Result<(), String> {
     let fields: Vec<(&str, String)> = vec![
         ("name = ?", new_name),
         ("estimatedhours = ?", new_estimate.map(|v| v.to_string())),
@@ -147,25 +152,19 @@ pub fn update_task(db_path: String, task_id: String, new_name: Option<String>, n
         fields.iter().map(|(col, _)| *col).collect::<Vec<_>>().join(", ")
     );
 
-    let mut params: Vec<&dyn rusqlite::ToSql> = fields.iter().map(|(_, v)| v as &dyn rusqlite::ToSql).collect();
-    let id_ref: &dyn rusqlite::ToSql = &task_id;
-    params.push(id_ref);
+    let values = fields.into_iter().map(|(_, v)| v).chain(std::iter::once(task_id));
 
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
-    conn.pragma_update(None, "recursive_triggers", true).map_err(|e| e.to_string())?;
-
-    conn.execute(
-        &query,params.as_slice(),
-    )
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(&query, params_from_iter(values))
         .map_err(|e| e.to_string())?;
 
     Ok(())
 }
 
-pub fn get_task(db_path: String, task_id: String) -> Result<Task, String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn get_task(app: tauri::AppHandle, task_id: String) -> Result<Task, String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("SELECT
@@ -216,24 +215,26 @@ pub fn get_task(db_path: String, task_id: String) -> Result<Task, String> {
 }
 
 
-pub fn update_task_status(db_path: String, task_id: String, status: Status) -> Result<bool, String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn update_task_status(app: tauri::AppHandle, task_id: String, status: Status) -> Result<bool, String> {
+    {
+        let db = app.state::<Db>();
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
 
-    conn.execute(
-        "UPDATE tasks SET status = ?1 WHERE id = ?2",
-        params![status, task_id],
-    )
-        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE tasks SET status = ?1 WHERE id = ?2",
+            params![status, task_id],
+        )
+            .map_err(|e| e.to_string())?;
+    }
 
-    run_task_status_sync(db_path, task_id).expect("Finished");
+    run_task_status_sync(app, task_id).expect("Finished");
 
     Ok(true)
 }
 
-pub fn update_task_active(db_path: String, task_id: String, active: bool, last_started: i64) -> Result<(), String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn update_task_active(app: tauri::AppHandle, task_id: String, active: bool, last_started: i64) -> Result<(), String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     conn.execute(
         "UPDATE tasks SET active = ?1, laststarted = ?2 WHERE id = ?3",
@@ -244,9 +245,9 @@ pub fn update_task_active(db_path: String, task_id: String, active: bool, last_s
     Ok(())
 }
 
-pub fn update_task_pause_time(db_path: String, task_id: String, accumulated: i64) -> Result<(), String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn update_task_pause_time(app: tauri::AppHandle, task_id: String, accumulated: i64) -> Result<(), String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     conn.execute(
         "UPDATE tasks SET active = 0, laststarted = null, accumulated = ?1  WHERE id = ?2",
@@ -257,9 +258,9 @@ pub fn update_task_pause_time(db_path: String, task_id: String, accumulated: i64
     Ok(())
 }
 
-pub fn update_task_time_worked(db_path: String, task_id: String, new_time_worked: i64) -> Result<(), String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn update_task_time_worked(app: tauri::AppHandle, task_id: String, new_time_worked: i64) -> Result<(), String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     conn.execute(
         "UPDATE tasks SET active = 0, laststarted = null, milisecworked = ?1  WHERE id = ?2",
@@ -270,9 +271,9 @@ pub fn update_task_time_worked(db_path: String, task_id: String, new_time_worked
     Ok(())
 }
 
-pub fn update_task_time_reset(db_path: String, task_id: String) -> Result<(), String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn update_task_time_reset(app: tauri::AppHandle, task_id: String) -> Result<(), String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     conn.execute(
         "UPDATE tasks SET active = 0, laststarted = null, accumulated = null  WHERE id = ?1",
@@ -283,9 +284,9 @@ pub fn update_task_time_reset(db_path: String, task_id: String) -> Result<(), St
     Ok(())
 }
 
-pub fn get_task_time_info(db_path: String, task_id: String) -> Result<TaskTimeInfo, String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn get_task_time_info(app: tauri::AppHandle, task_id: String) -> Result<TaskTimeInfo, String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("SELECT
@@ -316,9 +317,9 @@ pub fn get_task_time_info(db_path: String, task_id: String) -> Result<TaskTimeIn
     Ok(return_val)
 }
 
-pub fn get_total_time_worked(db_path: String, task_id: String) -> Result<i64, String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn get_total_time_worked(app: tauri::AppHandle, task_id: String) -> Result<i64, String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("with recursive descendants as (
@@ -347,9 +348,9 @@ pub fn get_total_time_worked(db_path: String, task_id: String) -> Result<i64, St
     Ok(return_val)
 }
 
-fn run_task_status_sync(db_path: String, task_id: String) -> Result<String, String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+fn run_task_status_sync(app: tauri::AppHandle, task_id: String) -> Result<String, String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare(

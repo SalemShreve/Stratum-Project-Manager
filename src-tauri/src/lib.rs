@@ -4,6 +4,8 @@ mod models;
 mod types;
 
 use rusqlite::Connection;
+use std::sync::Mutex;
+use tauri::Manager;
 use commands::project_commands::{create_project, get_projects, delete_project, get_project, set_favorite, update_project};
 use commands::task_commands::{create_task, get_task, get_tasks};
 use commands::db_commands::{db_init, db_teardown, db_wipe, db_check_exists};
@@ -12,6 +14,8 @@ use crate::commands::task_commands::{delete_task, get_tasks_v2, update_task_stat
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
 //----------------------------------------
+
+pub struct Db(pub Mutex<Connection>);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -25,9 +29,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let path = db::dbinit::resolve_db_path(app.handle())?;
-            let conn = Connection::open(&path)?;
-            conn.execute_batch(db::dbinit::SCHEMA_SQL)?;
+            let path = db::db::resolve_db_path(app.handle())?;
+            let conn = db::db::open(app.handle())?;
+            app.manage(Db(Mutex::new(conn)));
             println!("db ready at {}", path.display());
             Ok(())
         })

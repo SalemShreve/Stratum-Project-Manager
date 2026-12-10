@@ -1,3 +1,4 @@
-pub mod dbinit;
+pub mod db;
 
 pub mod queries;
+mod migration;

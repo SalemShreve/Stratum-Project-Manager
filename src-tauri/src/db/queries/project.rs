@@ -1,10 +1,12 @@
 use crate::models::project::{Project, ProjectCard};
-use rusqlite::{params, Connection};
+use crate::Db;
+use rusqlite::{params, params_from_iter};
+use tauri::Manager;
 use uuid::Uuid;
 
-pub fn get_projects(db_path: String) -> Result<Vec<Project>, String>{
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn get_projects(app: tauri::AppHandle) -> Result<Vec<Project>, String>{
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("SELECT
@@ -43,9 +45,9 @@ pub fn get_projects(db_path: String) -> Result<Vec<Project>, String>{
     Ok(projects)
 }
 
-pub fn get_projects_v2(db_path: String) -> Result<Vec<ProjectCard>, String>{
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn get_projects_v2(app: tauri::AppHandle) -> Result<Vec<ProjectCard>, String>{
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("SELECT
@@ -82,12 +84,12 @@ pub fn get_projects_v2(db_path: String) -> Result<Vec<ProjectCard>, String>{
     Ok(projects)
 }
 
-pub fn create_project(db_path: String, name: String, color: String, deadline: String, priority: String ) -> Result<(), String>{
+pub fn create_project(app: tauri::AppHandle, name: String, color: String, deadline: String, priority: String ) -> Result<(), String>{
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let new_uuid = Uuid::new_v4().to_string();
 
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare("INSERT INTO projects (id, name, color, deadline, priority) VALUES ($1, $2, $3, $4, $5);")
         .map_err(|e| e.to_string())?;
@@ -97,9 +99,9 @@ pub fn create_project(db_path: String, name: String, color: String, deadline: St
     Ok(())
 }
 
-pub fn delete_project(db_path: String, project_id: String) -> Result<(), String>{
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn delete_project(app: tauri::AppHandle, project_id: String) -> Result<(), String>{
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("DELETE FROM projects WHERE id = $1;")
@@ -110,9 +112,9 @@ pub fn delete_project(db_path: String, project_id: String) -> Result<(), String>
 
     Ok(())
 }
-pub fn set_favorite(db_path: String, project_id: String, favorite_state: bool) -> Result<(), String>{
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn set_favorite(app: tauri::AppHandle, project_id: String, favorite_state: bool) -> Result<(), String>{
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     println!("set favorite_state = {}", favorite_state);
 
@@ -129,9 +131,9 @@ pub fn set_favorite(db_path: String, project_id: String, favorite_state: bool) -
 
     Ok(())
 }
-pub fn get_project(db_path: String, project_id: String) -> Result<Project, String> {
-    let conn = Connection::open(&db_path)
-        .map_err(|e| e.to_string())?;
+pub fn get_project(app: tauri::AppHandle, project_id: String) -> Result<Project, String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
 
     let mut stmt = conn
         .prepare("SELECT
@@ -173,7 +175,7 @@ pub fn get_project(db_path: String, project_id: String) -> Result<Project, Strin
     Ok(return_val)
 }
 
-pub fn update_project(db_path: String, id: String, new_name: Option<String>, new_color: Option<String>, new_deadline: Option<String>, new_priority: Option<String>) -> Result<(), String> {
+pub fn update_project(app: tauri::AppHandle, id: String, new_name: Option<String>, new_color: Option<String>, new_deadline: Option<String>, new_priority: Option<String>) -> Result<(), String> {
     let fields: Vec<(&str, String)> = vec![
         ("name = ?", new_name),
         ("color = ?", new_color),
@@ -193,13 +195,11 @@ pub fn update_project(db_path: String, id: String, new_name: Option<String>, new
         fields.iter().map(|(col, _)| *col).collect::<Vec<_>>().join(", ")
     );
 
-    let mut params: Vec<&dyn rusqlite::ToSql> = fields.iter().map(|(_, v)| v as &dyn rusqlite::ToSql).collect();
-    let id_ref: &dyn rusqlite::ToSql = &id;
-    params.push(id_ref);
+    let values = fields.into_iter().map(|(_, v)| v).chain(std::iter::once(id));
 
-    Connection::open(&db_path)
-        .map_err(|e| e.to_string())?
-        .execute(&query, params.as_slice())
+    let db = app.state::<Db>();
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute(&query, params_from_iter(values))
         .map_err(|e| e.to_string())?;
 
     Ok(())
